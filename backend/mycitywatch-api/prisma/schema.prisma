@@ -1,3 +1,4 @@
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -7,6 +8,267 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum RoomType {
+  NIGERIA
+  STATE
+  FCT
+}
+
+enum RoomRole {
+  MEMBER
+  MODERATOR
+  ADMIN
+}
+
+enum PostStatus {
+  PUBLISHED
+  HIDDEN
+  DELETED
+}
+
+enum ReactionType {
+  LIKE
+  LOVE
+  HAHA
+  WOW
+  SAD
+  ANGRY
+}
+
+enum FriendRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+}
+
+enum PostReportReason {
+  SPAM
+  HARASSMENT
+  HATE_SPEECH
+  VIOLENCE
+  MISINFORMATION
+  OTHER
+}
+
+enum PostReportStatus {
+  PENDING
+  REVIEWED
+  ACTIONED
+  DISMISSED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  username     String     @unique
+  displayName  String
+  email        String?    @unique
+  phoneNumber  String?    @unique
+  passwordHash String
+  bio          String?    @db.VarChar(500)
+  avatarUrl    String?
+  status       UserStatus @default(ACTIVE)
+  stateCode    String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  state                State?         @relation(fields: [stateCode], references: [code])
+  roomMemberships      RoomMembership[]
+  posts                Post[]
+  comments             Comment[]
+  reactions            Reaction[]
+  sentFriendRequests   FriendRequest[] @relation("SentFriendRequests")
+  receivedFriendRequests FriendRequest[] @relation("ReceivedFriendRequests")
+  friendshipsAsA      Friendship[]   @relation("FriendshipUserA")
+  friendshipsAsB      Friendship[]   @relation("FriendshipUserB")
+  following            Follow[]       @relation("UserFollowing")
+  followers            Follow[]       @relation("UserFollowers")
+  shares               PostShare[]
+  postReports          PostReport[]
+    refreshTokens        RefreshToken[]
+
+  @@index([stateCode])
+  @@index([status])
+}
+
+model State {
+  code      String   @id
+  name      String   @unique
+  isFct     Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  users User[]
+  room  Room?
+}
+
+model Room {
+  id        String   @id @default(uuid()) @db.Uuid
+  type      RoomType
+  name      String
+  slug      String   @unique
+  stateCode String?  @unique
+  createdAt DateTime @default(now())
+
+  state       State?           @relation(fields: [stateCode], references: [code])
+  memberships RoomMembership[]
+  posts       Post[]
+  shares      PostShare[]
+
+  @@index([type])
+}
+
+model RoomMembership {
+  id       String   @id @default(uuid()) @db.Uuid
+  userId   String   @db.Uuid
+  roomId   String   @db.Uuid
+  role     RoomRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roomId])
+  @@index([roomId])
+}
+
+model Post {
+  id        String     @id @default(uuid()) @db.Uuid
+  authorId  String     @db.Uuid
+  roomId    String     @db.Uuid
+  content   String     @db.Text
+  status    PostStatus @default(PUBLISHED)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  deletedAt DateTime?
+
+  author    User        @relation(fields: [authorId], references: [id])
+  room      Room        @relation(fields: [roomId], references: [id])
+  comments  Comment[]
+  reactions Reaction[]
+  shares    PostShare[]
+  reports   PostReport[]
+
+  @@index([roomId, createdAt])
+  @@index([authorId, createdAt])
+  @@index([status, createdAt])
+}
+
+model Comment {
+  id              String   @id @default(uuid()) @db.Uuid
+  postId          String   @db.Uuid
+  authorId        String   @db.Uuid
+  parentCommentId String?  @db.Uuid
+  content         String   @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  post    Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author  User      @relation(fields: [authorId], references: [id])
+  parent  Comment?  @relation("CommentReplies", fields: [parentCommentId], references: [id])
+  replies Comment[] @relation("CommentReplies")
+
+  @@index([postId, createdAt])
+  @@index([parentCommentId])
+}
+
+model Reaction {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @db.Uuid
+  postId    String       @db.Uuid
+  type      ReactionType @default(LIKE)
+  createdAt DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([postId])
+}
+
+model FriendRequest {
+  id         String              @id @default(uuid()) @db.Uuid
+  senderId   String              @db.Uuid
+  receiverId String              @db.Uuid
+  status     FriendRequestStatus @default(PENDING)
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+  respondedAt DateTime?
+
+  sender User @relation("SentFriendRequests", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("ReceivedFriendRequests", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, receiverId])
+  @@index([receiverId, status])
+  @@index([senderId, status])
+}
+
+model Friendship {
+  id        String   @id @default(uuid()) @db.Uuid
+  userAId   String   @db.Uuid
+  userBId   String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  userA User @relation("FriendshipUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB User @relation("FriendshipUserB", fields: [userBId], references: [id], onDelete: Cascade)
+
+  @@unique([userAId, userBId])
+  @@index([userBId])
+}
+
+model Follow {
+  id          String   @id @default(uuid()) @db.Uuid
+  followerId  String   @db.Uuid
+  followingId String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  follower  User @relation("UserFollowing", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("UserFollowers", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+  @@index([followingId])
+}
+
+model PostShare {
+  id        String   @id @default(uuid()) @db.Uuid
+  postId    String   @db.Uuid
+  userId    String   @db.Uuid
+  roomId    String   @db.Uuid
+  caption   String?  @db.Text
+  createdAt DateTime @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  room Room @relation(fields: [roomId], references: [id])
+
+  @@unique([postId, userId, roomId])
+  @@index([roomId, createdAt])
+}
+
+model PostReport {
+  id         String           @id @default(uuid()) @db.Uuid
+  postId     String           @db.Uuid
+  reporterId String           @db.Uuid
+  reason     PostReportReason
+  details    String?          @db.Text
+  status     PostReportStatus @default(PENDING)
+  createdAt  DateTime         @default(now())
+
+  post     Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  reporter User @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+  @@index([status, createdAt])
+}
+
+// Existing incident-report model.
+// Keep this model and its existing database table unchanged.
 model Report {
   id          Int      @id @default(autoincrement())
   title       String
@@ -18,4 +280,17 @@ model Report {
   updatedAt   DateTime @updatedAt
 
   @@map("reports")
+}
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique
+  userId    String    @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
 }
