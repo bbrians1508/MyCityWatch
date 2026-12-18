@@ -10,7 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import * as bcrypt from 'bcrypt';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 
 @Injectable()
 export class AuthService {
@@ -41,12 +41,14 @@ export class AuthService {
     );
 
     const refreshToken = randomBytes(64).toString('hex');
+    const familyId = randomUUID();
     const tokenHash = this.hashRefreshToken(refreshToken);
 
     await this.prisma.refreshToken.create({
       data: {
         tokenHash,
         userId: user.id,
+        familyId,
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       },
     });
@@ -66,9 +68,7 @@ export class AuthService {
     }
 
     if (Buffer.byteLength(dto.password, 'utf8') > 72) {
-      throw new BadRequestException(
-        'Password must not exceed 72 bytes',
-      );
+      throw new BadRequestException('Password must not exceed 72 bytes');
     }
 
     const username = dto.username.trim().toLowerCase();
@@ -150,7 +150,7 @@ export class AuthService {
     });
   }
 
-    async refresh(rawToken: string) {
+  async refresh(rawToken: string) {
     if (!rawToken || typeof rawToken !== 'string') {
       throw new UnauthorizedException('Invalid refresh token');
     }
@@ -175,12 +175,27 @@ export class AuthService {
       },
     });
 
-    if (
-      !storedToken ||
-      storedToken.revokedAt ||
-      storedToken.expiresAt <= now ||
-      storedToken.user.status !== 'ACTIVE'
-    ) {
+    if (!storedToken) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    if (storedToken.revokedAt) {
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          familyId: storedToken.familyId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
+      });
+
+      throw new UnauthorizedException(
+        'Refresh token reuse detected; session revoked',
+      );
+    }
+
+    if (storedToken.expiresAt <= now || storedToken.user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
@@ -204,7 +219,7 @@ export class AuthService {
     const newRefreshToken = randomBytes(64).toString('hex');
     const newTokenHash = this.hashRefreshToken(newRefreshToken);
 
-    await this.prisma.$transaction(async (tx) => {
+    const rotationSucceeded = await this.prisma.$transaction(async (tx) => {
       const revoked = await tx.refreshToken.updateMany({
         where: {
           id: storedToken.id,
@@ -215,17 +230,36 @@ export class AuthService {
       });
 
       if (revoked.count !== 1) {
-        throw new UnauthorizedException('Refresh token has already been used');
+        return false;
       }
 
       await tx.refreshToken.create({
         data: {
           tokenHash: newTokenHash,
           userId: user.id,
+          familyId: storedToken.familyId,
           expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         },
       });
+
+      return true;
     });
+
+    if (!rotationSucceeded) {
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          familyId: storedToken.familyId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
+      });
+
+      throw new UnauthorizedException(
+        'Refresh token reuse detected; session revoked',
+      );
+    }
 
     return {
       accessToken,
@@ -240,21 +274,30 @@ export class AuthService {
 
     const tokenHash = this.hashRefreshToken(rawToken);
 
-    await this.prisma.refreshToken.updateMany({
-      where: {
-        tokenHash,
-        revokedAt: null,
-      },
-      data: {
-        revokedAt: new Date(),
+    const storedToken = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash },
+      select: {
+        familyId: true,
       },
     });
+
+    if (storedToken) {
+      await this.prisma.refreshToken.updateMany({
+        where: {
+          familyId: storedToken.familyId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+        },
+      });
+    }
 
     return {
       message: 'Logged out successfully',
     };
   }
-    async logoutAll(userId: string) {
+  async logoutAll(userId: string) {
     await this.prisma.refreshToken.updateMany({
       where: {
         userId,
@@ -269,7 +312,7 @@ export class AuthService {
       message: 'Logged out from all devices successfully',
     };
   }
-    async getMe(userId: string) {
+  async getMe(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -291,5 +334,4 @@ export class AuthService {
 
     return user;
   }
-
 }
